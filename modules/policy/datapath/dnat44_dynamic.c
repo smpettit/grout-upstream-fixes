@@ -32,6 +32,7 @@ static uint16_t dnat44_dynamic_process(
 	struct rte_mbuf *m;
 	struct nat44 *nat;
 	rte_edge_t edge;
+	bool is_error;
 	uint16_t i;
 
 	for (i = 0; i < nb_objs; i++) {
@@ -39,6 +40,7 @@ static uint16_t dnat44_dynamic_process(
 
 		c = conn_mbuf_data(m);
 		nat = &c->conn->nat;
+		is_error = false;
 		ip = rte_pktmbuf_mtod(m, struct rte_ipv4_hdr *);
 		ip->hdr_checksum = fixup_checksum_32(
 			ip->hdr_checksum, ip->dst_addr, nat->orig_addr
@@ -77,6 +79,12 @@ static uint16_t dnat44_dynamic_process(
 			struct rte_icmp_hdr *icmp = rte_pktmbuf_mtod_offset(
 				m, struct rte_icmp_hdr *, rte_ipv4_hdr_len(ip)
 			);
+			is_error = icmp->icmp_type != RTE_ICMP_TYPE_ECHO_REQUEST
+				&& icmp->icmp_type != RTE_ICMP_TYPE_ECHO_REPLY;
+			if (is_error) {
+				nat44_icmp_error_translate(m, nat, c->flow);
+				break;
+			}
 			icmp->icmp_cksum = fixup_checksum_16(
 				icmp->icmp_cksum, icmp->icmp_ident, nat->orig_id
 			);
@@ -85,11 +93,15 @@ static uint16_t dnat44_dynamic_process(
 		}
 		}
 		ip->dst_addr = nat->orig_addr;
-		gr_conn_update(
-			c->conn,
-			c->flow,
-			rte_pktmbuf_mtod_offset(m, struct rte_tcp_hdr *, rte_ipv4_hdr_len(ip))
-		);
+		// An ICMP error does not refresh the connection (RFC 5508, REQ-6).
+		if (!is_error)
+			gr_conn_update(
+				c->conn,
+				c->flow,
+				rte_pktmbuf_mtod_offset(
+					m, struct rte_tcp_hdr *, rte_ipv4_hdr_len(ip)
+				)
+			);
 
 		o = l3_mbuf_data(m);
 		o->nh = fib4_lookup(&memo, o->iface->vrf_id, ip->dst_addr, m->hash.rss);

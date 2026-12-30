@@ -321,7 +321,7 @@ bool gr_conn_parse_key(
 			key->dst_id = icmp->icmp_ident;
 			break;
 		default:
-			// TODO: inspect into ICMP error payload to do reverse tracking.
+			// For ICMP errors, see nat44_icmp_error_lookup().
 			return false;
 		}
 		break;

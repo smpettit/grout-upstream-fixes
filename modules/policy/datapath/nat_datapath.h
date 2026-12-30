@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "conntrack.h"
 #include "iface.h"
 #include "nexthop.h"
 
@@ -50,6 +51,18 @@ typedef enum {
 	NAT_VERDICT_FINAL,
 	NAT_VERDICT_DROP,
 } nat_verdict_t;
+
+// Find the connection of the packet that an ICMP error quotes (RFC 5508, REQ-3).
+// flow is the direction of the error: CONN_FLOW_FWD if it comes from inside,
+// CONN_FLOW_REV if it comes from outside. Return NULL if the error is malformed or
+// if there is no such connection.
+struct conn *
+nat44_icmp_error_lookup(const struct iface *, const struct rte_mbuf *, conn_flow_t flow);
+
+// Change the packet that an ICMP error quotes to what its sender sent. The error
+// must have passed nat44_icmp_error_lookup() with the same flow. The caller
+// changes the IP header of the error itself.
+void nat44_icmp_error_translate(struct rte_mbuf *, const struct nat44 *, conn_flow_t flow);
 
 nat_verdict_t snat44_static_process(const struct iface *, struct rte_mbuf *);
 nat_verdict_t snat44_dynamic_process(const struct iface *, struct rte_mbuf *);

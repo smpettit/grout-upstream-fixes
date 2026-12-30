@@ -4,6 +4,7 @@
 src += files(
   'dnat44_dynamic.c',
   'dnat44_static.c',
+  'nat44_icmp_error.c',
   'snat44_dynamic.c',
   'snat44_static.c',
 )

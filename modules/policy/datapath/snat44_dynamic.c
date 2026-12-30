@@ -11,6 +11,25 @@
 #include <rte_tcp.h>
 #include <rte_udp.h>
 
+// Translate an ICMP error about a packet that NAT let in. It gets the public address
+// as source, whichever inside host or router sent it (RFC 5508, REQ-5). The
+// connection is not refreshed (REQ-6).
+static nat_verdict_t translate_icmp_error(const struct iface *iface, struct rte_mbuf *m) {
+	const struct conn *conn = nat44_icmp_error_lookup(iface, m, CONN_FLOW_FWD);
+	struct rte_ipv4_hdr *ip = rte_pktmbuf_mtod(m, struct rte_ipv4_hdr *);
+	const struct nat44 *nat;
+
+	if (conn == NULL)
+		return NAT_VERDICT_DROP; // cannot NAT this type of traffic
+
+	nat = &conn->nat;
+	nat44_icmp_error_translate(m, nat, CONN_FLOW_FWD);
+	ip->hdr_checksum = fixup_checksum_32(ip->hdr_checksum, ip->src_addr, nat->tran_addr);
+	ip->src_addr = nat->tran_addr;
+
+	return NAT_VERDICT_FINAL;
+}
+
 nat_verdict_t snat44_dynamic_process(const struct iface *iface, struct rte_mbuf *m) {
 	struct rte_ipv4_hdr *ip;
 	struct conn_key fwd_key;
@@ -20,7 +39,7 @@ nat_verdict_t snat44_dynamic_process(const struct iface *iface, struct rte_mbuf 
 
 	// Initialize conntrack key from the IP and L4 layers.
 	if (!gr_conn_parse_key(iface, GR_AF_IP4, m, &fwd_key))
-		return NAT_VERDICT_DROP; // cannot NAT this type of traffic
+		return translate_icmp_error(iface, m);
 
 	conn = gr_conn_lookup(&fwd_key, &flow);
 	if (conn == NULL) {

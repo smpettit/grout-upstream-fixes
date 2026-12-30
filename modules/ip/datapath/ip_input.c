@@ -9,6 +9,7 @@
 #include "l3.h"
 #include "log.h"
 #include "loopback.h"
+#include "nat_datapath.h"
 #include "trace.h"
 
 #include <rte_byteorder.h>
@@ -190,8 +191,13 @@ ip_input_process(struct rte_graph *graph, struct rte_node *node, void **objs, ui
 					// XXX: All returning IP fragments will go to LOCAL
 					// whether they are part of a conntrack or not.
 					// We need reassembly to fix this.
-					if (gr_conn_parse_key(iface, GR_AF_IP4, mbuf, &key)
-					    && (conn = gr_conn_lookup(&key, &flow)) != NULL) {
+					if (gr_conn_parse_key(iface, GR_AF_IP4, mbuf, &key))
+						conn = gr_conn_lookup(&key, &flow);
+					else // may be an ICMP error about a packet that NAT sent
+						conn = nat44_icmp_error_lookup(
+							iface, mbuf, CONN_FLOW_REV
+						);
+					if (conn != NULL) {
 						struct conn_mbuf_data *cd = conn_mbuf_data(mbuf);
 						cd->conn = conn;
 						cd->flow = flow;
@@ -282,6 +288,10 @@ mock_func(
 	)
 );
 mock_func(struct conn *, gr_conn_lookup(const struct conn_key *, conn_flow_t *));
+mock_func(
+	struct conn *,
+	nat44_icmp_error_lookup(const struct iface *, const struct rte_mbuf *, conn_flow_t)
+);
 
 struct fake_mbuf {
 	struct rte_ipv4_hdr ipv4_hdr;
@@ -401,6 +411,37 @@ static void ip_input_conntrack_dnat(void **) {
 	ip_input_process(NULL, NULL, &obj, 1);
 }
 
+static void ip_input_conntrack_icmp_error(void **) {
+	struct fake_mbuf fake_mbuf;
+	void *obj = &fake_mbuf.mbuf;
+
+	ipv4_init_default_mbuf(&fake_mbuf);
+	fake_mbuf.ipv4_hdr.hdr_checksum = rte_ipv4_cksum(&fake_mbuf.ipv4_hdr);
+
+	struct nexthop nh = {.type = GR_NH_T_L3};
+	struct nexthop_info_l3 *l3 = (struct nexthop_info_l3 *)nh.info;
+	l3->flags = GR_NH_F_LOCAL;
+	l3->ipv4 = fake_mbuf.ipv4_hdr.dst_addr;
+	iface.flags |= GR_IFACE_F_SNAT_DYNAMIC;
+
+	// The error quotes a packet that NAT sent.
+	struct conn conn;
+	will_return(fib4_lookup_nh, &nh);
+	will_return(gr_conn_parse_key, false);
+	will_return(nat44_icmp_error_lookup, &conn);
+	expect_uint_value(rte_node_enqueue_x1, next, DNAT44_DYNAMIC);
+	ip_input_process(NULL, NULL, &obj, 1);
+
+	// The error is about a packet of the router itself.
+	ipv4_init_default_mbuf(&fake_mbuf);
+	fake_mbuf.ipv4_hdr.hdr_checksum = rte_ipv4_cksum(&fake_mbuf.ipv4_hdr);
+	will_return(fib4_lookup_nh, &nh);
+	will_return(gr_conn_parse_key, false);
+	will_return(nat44_icmp_error_lookup, NULL);
+	expect_uint_value(rte_node_enqueue_x1, next, LOCAL);
+	ip_input_process(NULL, NULL, &obj, 1);
+}
+
 int main(void) {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(ip_input_invalid_mbuf_len),
@@ -409,6 +450,7 @@ int main(void) {
 		cmocka_unit_test(ip_input_invalid_ihl),
 		cmocka_unit_test(ip_input_invalid_total_length),
 		cmocka_unit_test(ip_input_conntrack_dnat),
+		cmocka_unit_test(ip_input_conntrack_icmp_error),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }
