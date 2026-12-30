@@ -62,7 +62,7 @@ void gr_conn_update(struct conn *, const conn_flow_t, const struct rte_tcp_hdr *
 void gr_conn_destroy(struct conn *);
 void gr_conn_snat44_purge(struct snat44_policy *);
 void gr_conn_snat44_free_port(struct snat44_policy *, uint8_t proto, rte_be16_t port);
-struct conn *snat44_conntrack_create(const struct conn_key *);
+struct conn *snat44_conntrack_create(struct snat44_policy *, const struct conn_key *);
 
 GR_MBUF_PRIV_DATA_TYPE(conn_mbuf_data, {
 	struct conn *conn;

@@ -93,28 +93,27 @@ vec struct gr_snat44_policy *snat44_dynamic_policy_export(void) {
 	return list;
 }
 
-static struct snat44_policy *snat44_dynamic_policy_lookup(const struct conn_key *key) {
+struct snat44_policy *snat44_dynamic_policy_lookup(uint16_t iface_id, ip4_addr_t src) {
+	struct snat44_policy *found = NULL;
 	struct snat44_policy *p;
 
 	STAILQ_FOREACH (p, &policies, next) {
-		if (p->iface_id != key->iface_id)
+		if (p->iface_id != iface_id)
 			continue;
-		if (ip4_addr_same_subnet(key->src, p->net.ip, p->net.prefixlen))
-			return p;
+		// Sent by the router itself, or translated before it waited for ARP.
+		if (src == p->replace)
+			return NULL;
+		if (found == NULL && ip4_addr_same_subnet(src, p->net.ip, p->net.prefixlen))
+			found = p;
 	}
 
-	return NULL;
+	return found;
 }
 
-struct conn *snat44_conntrack_create(const struct conn_key *fwd_key) {
-	struct snat44_policy *policy;
+struct conn *snat44_conntrack_create(struct snat44_policy *policy, const struct conn_key *fwd_key) {
 	rte_be16_t trans_port = 0;
 	struct conn_key rev_key;
 	struct conn *conn;
-
-	policy = snat44_dynamic_policy_lookup(fwd_key);
-	if (policy == NULL)
-		return NULL; // no policy found
 
 	rev_key.af = fwd_key->af;
 	rev_key.src = fwd_key->dst;

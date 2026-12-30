@@ -2,6 +2,8 @@
 // Copyright (c) 2025 Robin Jarry
 
 #include "conntrack.h"
+#include "ip4_datapath.h"
+#include "nat.h"
 #include "nat_datapath.h"
 
 #include <gr_net_types.h>
@@ -11,20 +13,56 @@
 #include <rte_tcp.h>
 #include <rte_udp.h>
 
+// Check for an ICMP error about a packet to an inside address. The error quotes
+// that address, whoever sent it.
+static bool quotes_inside_addr(
+	const struct iface *iface,
+	const struct rte_mbuf *m,
+	const struct rte_ipv4_hdr *ip
+) {
+	const struct rte_ipv4_hdr *quoted;
+	const struct rte_icmp_hdr *icmp;
+	struct {
+		struct rte_icmp_hdr icmp;
+		struct rte_ipv4_hdr ip;
+	} buf;
+
+	if (ip->next_proto_id != IPPROTO_ICMP
+	    || ip->fragment_offset & RTE_BE16(RTE_IPV4_HDR_OFFSET_MASK))
+		return false;
+
+	icmp = rte_pktmbuf_read(m, rte_ipv4_hdr_len(ip), sizeof(buf), &buf);
+	if (icmp == NULL || !icmp_quotes_datagram(icmp->icmp_type))
+		return false;
+
+	quoted = PAYLOAD(icmp);
+	return snat44_dynamic_policy_lookup(iface->id, quoted->dst_addr) != NULL;
+}
+
 nat_verdict_t snat44_dynamic_process(const struct iface *iface, struct rte_mbuf *m) {
+	struct snat44_policy *policy;
 	struct rte_ipv4_hdr *ip;
 	struct conn_key fwd_key;
 	struct nat44 *nat;
 	struct conn *conn;
 	conn_flow_t flow;
 
+	ip = rte_pktmbuf_mtod(m, struct rte_ipv4_hdr *);
+
 	// Initialize conntrack key from the IP and L4 layers.
-	if (!gr_conn_parse_key(iface, GR_AF_IP4, m, &fwd_key))
+	if (!gr_conn_parse_key(iface, GR_AF_IP4, m, &fwd_key)) {
+		if (snat44_dynamic_policy_lookup(iface->id, ip->src_addr) == NULL
+		    && !quotes_inside_addr(iface, m, ip))
+			return NAT_VERDICT_CONTINUE;
 		return NAT_VERDICT_DROP; // cannot NAT this type of traffic
+	}
 
 	conn = gr_conn_lookup(&fwd_key, &flow);
 	if (conn == NULL) {
-		conn = snat44_conntrack_create(&fwd_key);
+		policy = snat44_dynamic_policy_lookup(iface->id, ip->src_addr);
+		if (policy == NULL)
+			return NAT_VERDICT_CONTINUE;
+		conn = snat44_conntrack_create(policy, &fwd_key);
 		if (conn == NULL)
 			return NAT_VERDICT_DROP;
 		flow = CONN_FLOW_FWD;
@@ -32,7 +70,6 @@ nat_verdict_t snat44_dynamic_process(const struct iface *iface, struct rte_mbuf 
 
 	// Perform source NAT.
 	nat = &conn->nat;
-	ip = rte_pktmbuf_mtod(m, struct rte_ipv4_hdr *);
 	ip->hdr_checksum = fixup_checksum_32(ip->hdr_checksum, ip->src_addr, nat->tran_addr);
 
 	switch (ip->next_proto_id) {
